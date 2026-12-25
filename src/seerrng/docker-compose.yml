@@ -1,0 +1,136 @@
+# ============================================================
+# SeerrNG v3.72.76 for TOS 7 (#1074)
+# - Upstream: https://github.com/snapetech-org/seerrng
+#   (MIT, see upstream-LICENSE.txt; gh API agrees,
+#   LICENSE text itself settles it).
+#   Image definition is the upstream repo itself (Dockerfile
+#   at the repo root; the upstream docs name the Docker Hub
+#   image snapetech/seerrng as the official alternative).
+# - Image: snapetech/seerrng:v3.72.76 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-24: amd64
+#   306,754,030 B
+#   sha256:4e083fe68f01579ca2d8f50ef90f3142e90e64944182699eb85f5f62d3621224,
+#   arm64 305,436,123 B
+#   sha256:2184f158f32f2cb0e808bbc364e84fdcce5b8ba428d506a3be76b1b590920012;
+#   manifest index sha256:5d4cc16f8a0709b77d8e51327fb8c60110351371fc889d4cfc809ecc3305efae.
+#   The version tag v3.72.76 is pinned; latest is prohibited.
+#   The image is the author's own build: the upstream
+#   .github/workflows/release.yml builds linux/amd64,linux/arm64
+#   on release and pushes snapetech/seerrng:<tag> and
+#   ghcr.io/snapetech-org/seerrng:<tag> with build-args
+#   COMMIT_TAG=<release SHA> and BUILD_VERSION=<version>,
+#   cosign-signs both, and verifies the two registries'
+#   platform digests match. The image config's COMMIT_TAG
+#   (7529fefef3d7870c8b2b8c2f6929755ff9c991ce) and
+#   BUILD_VERSION (v3.72.76) agree with release v3.72.76.
+# - License: MIT (LICENSE, 1,060 B,
+#   sha256 0fa8ec7a819fb378982b9175b0aa66f91bc5ea72f828d993413d084ad34e6956;
+#   Copyright (c) 2020 sct).
+# - Single container, one published port: Web UI + API on 5055
+#   inside, 19689 on the NAS (the x-app-meta web port).
+#   5056 is the built-in HTTPS listener and is only used when
+#   SEERR_TLS_MODE is self-signed/provided; TLS is disabled by
+#   default, so 5056 is NOT published. Plain HTTP, no TLS.
+#   SQLite (db/db.sqlite3) and settings.json in /app/config;
+#   PostgreSQL is optional (DB_TYPE=postgres) and is NOT used
+#   here. No external DB or service.
+# - Non-root: the image already declares USER node:node
+#   (uid 1000:1000), so the compose file repeats
+#   user "1000:1000" explicitly. The stock entrypoint
+#   (base node image docker-entrypoint.sh, which only execs
+#   "node dist/index.js" -- no useradd/groupadd/chown/chmod,
+#   verified verbatim from the image layer) runs unchanged:
+#   the app writes only under /app/config (settings.json,
+#   db/db.sqlite3, logs/, cache/, tls/) and never touches
+#   /proc, /sys or the Docker socket (all confirmed from the
+#   upstream source). No wrapper is used. The D18 residual
+#   risk (review lab creating appdata root-owned, so
+#   /app/config is not writable for uid 1000) is the same
+#   shape as loglook #1073 -- the process dies at startup
+#   with "Something went wrong while checking config folder!"
+#   and the package relies on the TOS installer's chown
+#   (Loki #107 precedent; the upstream docs themselves tell
+#   the operator to "chown -R 1000:1000" the config folder).
+#   A wrapper cannot fix root-owned appdata because it would
+#   itself run as uid 1000; see
+#   research/terramaster-apps-1074.md section 4.
+# - Auth (S4): there are NO fixed default credentials.
+#   First run shows /setup, where you sign in with Plex,
+#   Jellyfin or Emby; the first person to sign in becomes
+#   the admin (user id 1). A media server is REQUIRED to
+#   finish setup -- without one the app serves the setup page
+#   but no requests can be made. Local accounts (email +
+#   password) can be created by the admin afterwards; a local
+#   account alone cannot create the first admin. Password
+#   reset needs an SMTP server configured in Settings, or it
+#   returns an error. Disclosed in all 26 langs.
+# - Telemetry (C8): no telemetry. Next.js telemetry is
+#   disabled by the upstream postinstall ("next telemetry
+#   disable"). The app DOES contact TMDB (api.themoviedb.org)
+#   with a public client key bundled by upstream
+#   (server/api/themoviedb/auth.ts; verified present in the
+#   built image dist/api/themoviedb/auth.js) -- a startup
+#   "TMDB authentication check" plus all search/discovery
+#   metadata. Update check is on by default (versionCheck):
+#   when an admin opens Settings > About, the server queries
+#   api.github.com for releases; it can be turned off in
+#   Settings. Plex sign-in uses plex.tv; *arr, download
+#   clients and notifications contact only what the admin
+#   configures. The server only listens on 5055.
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays as it is (the app writes nothing there, per
+#   the upstream source; boot check Phase F verifies it).
+# - Healthcheck: the image ships NO built-in HEALTHCHECK, so
+#   the compose healthcheck uses the script the image does
+#   ship (scripts/healthcheck.mjs, verified present in the
+#   image layer), exactly as the upstream docs recommend:
+#   node /app/scripts/healthcheck.mjs probes
+#   /api/v1/status/ready on 127.0.0.1:5055 and expects 204
+#   (DB SELECT 1). No exemption is needed: node itself is
+#   the probe tool.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: snapetech/seerrng:v3.72.76
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - PORT=5055
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/config:/app/config
+    ports:
+      - "19689:5055"
+    # No entrypoint override: the stock entrypoint (base node
+    # image docker-entrypoint.sh) only execs
+    # ["node", "dist/index.js"] unchanged. It performs no
+    # useradd/groupadd/chown/chmod (verified verbatim from
+    # the image layer); the app writes only under /app/config
+    # (see the header comment). The D18 residual risk is
+    # documented in research/terramaster-apps-1074.md
+    # section 4 (the process dies at startup with
+    # "Something went wrong while checking config folder!"
+    # when /app/config is not writable, and the package
+    # relies on the TOS installer's chown, Loki #107
+    # precedent).
+    # Healthcheck: the script the image ships
+    # (scripts/healthcheck.mjs), exactly as the upstream
+    # docs recommend (node /app/scripts/healthcheck.mjs,
+    # 15s/3s/20s). /api/v1/status/ready needs no token and
+    # returns 204 when the DB answers SELECT 1, 503 when
+    # it does not. No exemption is needed: node itself is
+    # the probe tool.
+    healthcheck:
+      test: ["CMD", "node", "/app/scripts/healthcheck.mjs"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+x-app-meta:
+  web:
+    port: 19689
+    protocol: http
